@@ -401,3 +401,20 @@ async def test_station_command_identifier_manual_override_wins(mock_controller_e
     )
 
 
+@pytest.mark.asyncio
+async def test_intent_sequence_is_monotonic_per_source_key(mock_controller_env):
+    """Sequence numbers must increment per source key and remain independent across keys."""
+    controller, hass, client = mock_controller_env
+    controller._intent_sequence_loaded = True
+    controller._intent_sequence_state = {}
+    controller._async_persist_sequence_state = AsyncMock()
+
+    first = await controller.async_next_intent_sequence("manual:hard_limit")
+    second = await controller.async_next_intent_sequence("manual:hard_limit")
+    third = await controller.async_next_intent_sequence("manual:optimization_setpoint")
+
+    assert first == 1
+    assert second == 2
+    assert third == 1
+
+

@@ -10,6 +10,8 @@ from uuid import uuid4
 
 from homeassistant.core import HomeAssistant
 
+from .const import EMS_INTENT_MODES
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -41,6 +43,11 @@ class MqttIntentPublisher:
         """Construct the canonical MQTT intent topic for this site."""
         return f"{self.topic_prefix}/site/{self.site_id}/intent/current"
 
+    def intent_topic_for_site(self, site_id: str | None = None) -> str:
+        """Construct the canonical MQTT intent topic for a specific site."""
+        resolved_site_id = str(site_id or self.site_id).strip() or self.site_id
+        return f"{self.topic_prefix}/site/{resolved_site_id}/intent/current"
+
     def is_mqtt_available(self) -> bool:
         """Check if Home Assistant MQTT integration is loaded and active."""
         return self.hass.services.has_service("mqtt", "publish")
@@ -61,6 +68,7 @@ class MqttIntentPublisher:
         sequence_number: int | None = None,
         metadata_control: dict[str, Any] | None = None,
         fallback_limit_w: float = 1380.0,
+        site_id: str | None = None,
     ) -> bool:
         """
         Build and publish a dynamic intent envelope.
@@ -85,11 +93,15 @@ class MqttIntentPublisher:
             sequence_number=sequence_number,
             metadata_control=metadata_control,
             fallback_limit_w=fallback_limit_w,
+            site_id=site_id,
         )
+
+        resolved_site_id = str(site_id or self.site_id).strip() or self.site_id
+        publish_topic = self.intent_topic_for_site(resolved_site_id)
 
         payload_str = json.dumps(payload)
         publish_data = {
-            "topic": self.intent_topic,
+            "topic": publish_topic,
             "payload": payload_str,
             "retain": False,
             "qos": 0,
@@ -112,7 +124,7 @@ class MqttIntentPublisher:
                 self.last_error = None
                 _LOGGER.debug(
                     "Published EMS site intent to %s (attempt=%s allocated=%.1fW stations=%d)",
-                    self.intent_topic,
+                    publish_topic,
                     attempt,
                     allocated_ev_power_w,
                     len(allocations),
@@ -123,7 +135,7 @@ class MqttIntentPublisher:
                 _LOGGER.warning(
                     "MQTT intent publish failed (attempt=%s/3) to %s: %s",
                     attempt,
-                    self.intent_topic,
+                    publish_topic,
                     err,
                 )
 
@@ -148,12 +160,14 @@ class MqttIntentPublisher:
         sequence_number: int | None = None,
         metadata_control: dict[str, Any] | None = None,
         fallback_limit_w: float = 1380.0,
+        site_id: str | None = None,
     ) -> dict[str, Any]:
         """Build a native EMS site-intent payload used by both MQTT and REST paths."""
         now = datetime.now(UTC)
         now_iso = self._format_utc(now)
         expires_iso = self._format_utc(now + timedelta(seconds=self.ttl_seconds))
         ems_mode = self._normalize_operation_mode(operation_mode)
+        resolved_site_id = str(site_id or self.site_id).strip() or self.site_id
         allow_discharge = any(
             float(allocation.get("dischargeLimitW", 0) or 0) > 0
             for allocation in allocations
@@ -173,11 +187,11 @@ class MqttIntentPublisher:
         return {
             # Native CitrineOS EMS intent contract.
             "messageId": str(uuid4()),
-            "siteId": self.site_id,
+            "siteId": resolved_site_id,
             "source": {
                 "system": "home-assistant",
                 "component": "citrine_ha",
-                "instance": self.site_id,
+                "instance": resolved_site_id,
             },
             "createdAt": now_iso,
             "expiresAt": expires_iso,
@@ -227,9 +241,21 @@ class MqttIntentPublisher:
     @staticmethod
     def _normalize_operation_mode(operation_mode: str) -> str:
         """Map HA-friendly mode labels to valid CitrineOS EMS modes."""
-        if operation_mode in {"Off", "Emergency Safe"}:
+        raw_mode = str(operation_mode or "").strip()
+        if raw_mode in {"Off", "Emergency Safe"}:
             return "Idle"
-        return "ExternalLimits"
+
+        valid_modes = {str(mode) for mode in EMS_INTENT_MODES}
+        if raw_mode in valid_modes:
+            return raw_mode
+
+        aliases = {
+            "Solar Only": "ExternalLimits",
+            "Solar + Battery": "ExternalLimits",
+            "Grid Capped (Fast)": "ExternalLimits",
+            "Dynamic Envelope (DOE)": "ExternalLimits",
+        }
+        return aliases.get(raw_mode, "ExternalLimits")
 
     @staticmethod
     def _format_utc(value: datetime) -> str:
