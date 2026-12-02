@@ -164,3 +164,58 @@ async def test_mqtt_publish_reports_exhausted_retries():
     assert publisher.publish_failure_count == 1
     assert publisher.last_publish_success is False
     assert publisher.last_error == "broker offline"
+
+
+def test_operation_mode_pass_through_for_supported_values():
+    """Supported EMS operation modes should be preserved in payload mode."""
+    hass_mock = MagicMock()
+    publisher = MqttIntentPublisher(hass_mock, site_id="site-mode")
+
+    payload = publisher.build_intent_payload(
+        operation_mode="CentralSetpoint",
+        reason="mode test",
+        max_import_power_w=10000.0,
+        max_export_power_w=0.0,
+        allocated_ev_power_w=2000.0,
+        solar_surplus_w=0.0,
+        site_headroom_w=10000.0,
+        allocations=[],
+    )
+
+    assert payload["mode"] == "CentralSetpoint"
+    assert payload["operationMode"] == "CentralSetpoint"
+
+
+@pytest.mark.asyncio
+async def test_mqtt_publish_uses_site_override_for_topic_and_payload():
+    """site_id override should keep MQTT topic and payload site aligned."""
+    hass_mock = MagicMock()
+    hass_mock.services.has_service.return_value = True
+    hass_mock.services.async_call = AsyncMock()
+
+    publisher = MqttIntentPublisher(
+        hass_mock,
+        site_id="default-site",
+        topic_prefix="citrine/ems",
+    )
+
+    success = await publisher.async_publish_intent(
+        operation_mode="ExternalLimits",
+        reason="override site",
+        max_import_power_w=12000.0,
+        max_export_power_w=0.0,
+        allocated_ev_power_w=3000.0,
+        solar_surplus_w=0.0,
+        site_headroom_w=12000.0,
+        allocations=[],
+        site_id="site-override-1",
+    )
+
+    assert success is True
+    call_args = hass_mock.services.async_call.call_args[0]
+    _, _, data = call_args
+    assert data["topic"] == "citrine/ems/site/site-override-1/intent/current"
+
+    payload = json.loads(data["payload"])
+    assert payload["siteId"] == "site-override-1"
+    assert payload["source"]["instance"] == "site-override-1"

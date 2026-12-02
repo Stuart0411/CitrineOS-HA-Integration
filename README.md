@@ -80,6 +80,30 @@ Selectable on the fly via `select.citrine_controller_mode`:
 * `citrine_ha.set_charging_profile` / `citrine_ha.clear_charging_profile` — Advanced OCPP profile dispatch.
 * `citrine_ha.submit_ems_intent` — Manually submit EMS site intent class (`hard_limit`, `site_cap`, `priority_boost`, `optimization_setpoint`) with optional priority/sequence hints.
 
+### Intent Priority Model (HA -> EMS)
+
+To keep hierarchy intuitive and deterministic, intents carry explicit routing metadata:
+
+* `intent_class`: arbitration class (`hard_limit`, `site_cap`, `priority_boost`, `optimization_setpoint`)
+* `priority_band`: optional rank inside the class (`0..100`)
+* `sequence_number`: monotonic ordering key
+
+Controller-generated intents use a persistent per-class sequence counter, so ordering survives Home Assistant restarts.
+Manual `submit_ems_intent` calls also auto-assign a persistent sequence per class when `sequence_number` is omitted.
+
+### submit_ems_intent Behavior Notes
+
+* `site_id` override is applied to both payload and MQTT topic path so transport and envelope always target the same site.
+* `operation_mode` can be provided explicitly for manual intents. Supported values are:
+  * `ChargingOnly`
+  * `ExternalLimits`
+  * `CentralSetpoint`
+  * `ExternalSetpoint`
+  * `LocalFrequency`
+  * `LocalLoadBalancing`
+  * `Idle`
+* If `operation_mode` is omitted, the integration uses the configured EMS intent mode.
+
 ---
 
 ## Lovelace Dashboard & Automation Blueprints
@@ -160,7 +184,11 @@ Bidirectional note:
 - EMS telemetry consumption via Citrine Data API endpoint `GET /data/<ems-endpoint-prefix>/emsIntakeTelemetry`
 - EMS effective-control visibility via Citrine Data API endpoint `GET /data/<ems-endpoint-prefix>/emsEffectiveControlSummary`
 - EMS intent hierarchy metadata is published with each HA envelope (`intentClass`, `priorityBand`, `sequenceNumber`) so CSIP/Aus grid caps and user optimization preferences are explicit inputs to EMS arbitration
+- EMS intent operation mode is now preserved for all supported EMS modes (`ExternalLimits`, `CentralSetpoint`, `ExternalSetpoint`, etc.) instead of being flattened into a single mode
+- `submit_ems_intent` supports explicit `operation_mode` override for manual workflows
 - EMS intent transport supports MQTT-first publish with REST fallback to `POST /data/<ems-endpoint-prefix>/emsSiteIntent` when MQTT is unavailable
+- `submit_ems_intent` site overrides are transport-consistent: MQTT topic site and payload `siteId` are always aligned
+- Intent sequence numbers are persisted per source class for restart-safe ordering
 - Options now support `ems_endpoint_prefix`, `ems_telemetry_site_id`, and `ems_telemetry_limit` for telemetry scoping
 - Options now support `ems_telemetry_stale_secs` for telemetry stale detection threshold
 - `sync_ems_telemetry_now` also supports optional per-call overrides for `site_id` and `telemetry_limit`

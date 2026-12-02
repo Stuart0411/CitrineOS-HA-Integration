@@ -377,6 +377,19 @@ submit_ems_intent:
       required: false
       selector:
         text:
+    operation_mode:
+      required: false
+      description: Optional EMS operation mode override. Defaults to integration setting.
+      selector:
+        select:
+          options:
+            - ChargingOnly
+            - ExternalLimits
+            - CentralSetpoint
+            - ExternalSetpoint
+            - LocalFrequency
+            - LocalLoadBalancing
+            - Idle
     priority_band:
       required: false
       selector:
@@ -385,6 +398,7 @@ submit_ems_intent:
           max: 100
     sequence_number:
       required: false
+      description: Optional monotonic sequence. If omitted, integration assigns a persistent sequence per intent class.
       selector:
         number:
           min: 0

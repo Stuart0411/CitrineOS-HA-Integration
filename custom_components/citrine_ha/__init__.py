@@ -60,6 +60,7 @@ from .const import (
     DEFAULT_DEFAULT_ID_TAG,
     DOMAIN,
     EMS_INTENT_CLASSES,
+    EMS_INTENT_MODES,
     MODE_EMERGENCY_SAFE,
     PLATFORMS,
     SERVICE_CLEAR_CHARGING_PROFILE,
@@ -454,6 +455,7 @@ async def _async_register_services(hass: HomeAssistant) -> None:
         reason = str(call.data.get(ATTR_REASON, "Manual HA intent"))
         priority_band = call.data.get(ATTR_PRIORITY_BAND)
         sequence_number = call.data.get(ATTR_SEQUENCE_NUMBER)
+        operation_mode = str(call.data.get(ATTR_OPERATION_MODE) or controller.ems_intent_mode)
 
         site_id = str(
             call.data.get(ATTR_SITE_ID)
@@ -467,9 +469,13 @@ async def _async_register_services(hass: HomeAssistant) -> None:
             call.data.get(ATTR_EV_CHARGE_BUDGET_W, controller.allocated_ev_power_w or 0.0)
         )
         ev_discharge_budget_w = float(call.data.get(ATTR_EV_DISCHARGE_BUDGET_W, 0.0))
+        if sequence_number is None:
+            sequence_number = await controller.async_next_intent_sequence(
+                source_key=f"manual:{intent_class}"
+            )
 
         payload = controller.mqtt_publisher.build_intent_payload(
-            operation_mode=controller.ems_intent_mode,
+            operation_mode=operation_mode,
             reason=reason,
             max_import_power_w=max_import_w,
             max_export_power_w=max_export_w,
@@ -479,21 +485,21 @@ async def _async_register_services(hass: HomeAssistant) -> None:
             allocations=[],
             intent_class=intent_class,
             priority_band=int(priority_band) if priority_band is not None else None,
-            sequence_number=int(sequence_number) if sequence_number is not None else None,
+            sequence_number=int(sequence_number),
             metadata_control={
                 "sourceSystem": "home-assistant",
                 "sourceComponent": "service.submit_ems_intent",
                 "userInitiated": True,
             },
+            site_id=site_id,
         )
-        payload["siteId"] = site_id
         payload.setdefault("constraints", {})["evDischargeBudgetW"] = round(
             ev_discharge_budget_w,
             1,
         )
 
         mqtt_ok = await controller.mqtt_publisher.async_publish_intent(
-            operation_mode=controller.ems_intent_mode,
+            operation_mode=operation_mode,
             reason=reason,
             max_import_power_w=max_import_w,
             max_export_power_w=max_export_w,
@@ -503,12 +509,13 @@ async def _async_register_services(hass: HomeAssistant) -> None:
             allocations=[],
             intent_class=intent_class,
             priority_band=int(priority_band) if priority_band is not None else None,
-            sequence_number=int(sequence_number) if sequence_number is not None else None,
+            sequence_number=int(sequence_number),
             metadata_control={
                 "sourceSystem": "home-assistant",
                 "sourceComponent": "service.submit_ems_intent",
                 "userInitiated": True,
             },
+            site_id=site_id,
         )
         if not mqtt_ok:
             await client.create_ems_site_intent(
@@ -554,6 +561,7 @@ async def _async_register_services(hass: HomeAssistant) -> None:
                     EMS_INTENT_CLASSES
                 ),
                 vol.Optional(ATTR_REASON, default="Manual HA intent"): str,
+                vol.Optional(ATTR_OPERATION_MODE): vol.In(EMS_INTENT_MODES),
                 vol.Optional(ATTR_PRIORITY_BAND): vol.All(
                     vol.Coerce(int),
                     vol.Range(min=0, max=100),

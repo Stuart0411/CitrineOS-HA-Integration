@@ -13,6 +13,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
+from homeassistant.helpers.storage import Store
 from datetime import timedelta
 
 from .allocator import StationLoadContext, calculate_station_allocations
@@ -47,6 +48,7 @@ from .const import (
     CONF_SOLAR_POWER_SENSOR,
     CONF_SOLAR_START_BUFFER_W,
     DEFAULT_EMS_ENDPOINT_PREFIX,
+    DOMAIN,
     DEFAULT_BATTERY_MIN_SOC,
     DEFAULT_CONTROLLER_INTERVAL_SECS,
     DEFAULT_CONTROLLER_MODE,
@@ -137,6 +139,9 @@ class CitrineLoadController:
         self.last_command_timestamp: str | None = None
         self.last_command_error: str | None = None
         self._intent_sequence_number = 0
+        self._intent_sequence_state: dict[str, int] = {}
+        self._intent_sequence_loaded = False
+        self._intent_sequence_store: Store | None = None
 
         # Tracking per station
         self._last_applied_limits: dict[str, float] = {}
@@ -151,6 +156,8 @@ class CitrineLoadController:
 
     async def async_start(self) -> None:
         """Start the controller loop and sensor listeners."""
+        await self._async_load_sequence_state()
+
         interval = int(
             self.entry.options.get(CONF_CONTROLLER_INTERVAL_SECS)
             or self.entry.data.get(CONF_CONTROLLER_INTERVAL_SECS, DEFAULT_CONTROLLER_INTERVAL_SECS)
@@ -497,7 +504,9 @@ class CitrineLoadController:
             for st_ctx in station_contexts
         ]
         intent_class, priority_band = self._derive_intent_routing()
-        self._intent_sequence_number += 1
+        self._intent_sequence_number = await self.async_next_intent_sequence(
+            source_key=f"controller:{intent_class}"
+        )
         control_metadata = self._build_intent_control_metadata(station_contexts)
         intent_payload = self.mqtt_publisher.build_intent_payload(
             operation_mode=self.ems_intent_mode,
@@ -575,6 +584,55 @@ class CitrineLoadController:
         if any(str(value).lower() == "boost" for value in self._station_overrides.values()):
             return ("priority_boost", 60)
         return ("optimization_setpoint", 40)
+
+    async def async_next_intent_sequence(self, source_key: str) -> int:
+        """Return the next monotonic sequence number for a source key."""
+        await self._async_load_sequence_state()
+
+        normalized_key = str(source_key or "default").strip().lower() or "default"
+        next_value = int(self._intent_sequence_state.get(normalized_key, 0)) + 1
+        self._intent_sequence_state[normalized_key] = next_value
+        await self._async_persist_sequence_state()
+        return next_value
+
+    async def _async_load_sequence_state(self) -> None:
+        """Load persisted intent sequence state once per controller lifecycle."""
+        if self._intent_sequence_loaded:
+            return
+
+        self._intent_sequence_loaded = True
+        try:
+            if self._intent_sequence_store is None:
+                self._intent_sequence_store = Store(
+                    self.hass,
+                    1,
+                    f"{DOMAIN}_intent_sequence_{self.entry.entry_id}",
+                )
+            raw_state = await self._intent_sequence_store.async_load()
+            sequences = raw_state.get("sequences", {}) if isinstance(raw_state, dict) else {}
+            if isinstance(sequences, dict):
+                self._intent_sequence_state = {
+                    str(key): max(0, int(value))
+                    for key, value in sequences.items()
+                    if value is not None
+                }
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Unable to load persisted intent sequence state: %s", err)
+
+    async def _async_persist_sequence_state(self) -> None:
+        """Persist current intent sequence state for restart-safe ordering."""
+        try:
+            if self._intent_sequence_store is None:
+                self._intent_sequence_store = Store(
+                    self.hass,
+                    1,
+                    f"{DOMAIN}_intent_sequence_{self.entry.entry_id}",
+                )
+            await self._intent_sequence_store.async_save(
+                {"sequences": dict(self._intent_sequence_state)}
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("Unable to persist intent sequence state: %s", err)
 
     def _build_intent_control_metadata(
         self,
